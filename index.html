@@ -1,0 +1,753 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KickMail</title>
+<style>
+:root{--bg:#0b0e14;--card:#131722;--card2:#0f131c;--line:#242b3b;--txt:#e7eaf0;--mute:#8b94a7;--acc:#ff5a1f;--ok:#22c55e;--bad:#ef4444}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.5 Inter,Segoe UI,Roboto,Arial,sans-serif}
+header{position:sticky;top:0;z-index:5;display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:rgba(11,14,20,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+.logo{font-weight:800;letter-spacing:.5px}.logo b{color:var(--acc)}
+main{max-width:820px;margin:0 auto;padding:16px;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}
+.card h2{margin:0 0 4px;font-size:17px}
+.muted{color:var(--mute);font-size:13px;margin:0 0 8px}
+.hint{color:var(--mute);font-size:12px;margin:8px 0 0}
+label{display:block;font-size:12px;color:var(--mute);margin:12px 0 5px;font-weight:600;letter-spacing:.3px}
+input,select,textarea{width:100%;background:var(--card2);border:1px solid var(--line);color:var(--txt);border-radius:9px;padding:10px 12px;font:inherit}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--acc)}
+textarea{min-height:90px;resize:vertical;font-family:ui-monospace,Consolas,monospace;font-size:13px}
+input[type=color]{height:42px;padding:4px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+@media(max-width:520px){.grid2{grid-template-columns:1fr}}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;align-items:center}
+.row.tight{margin-top:0}
+button,.btn{background:var(--acc);color:#fff;border:0;border-radius:9px;padding:10px 16px;font:inherit;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+button.ghost,.btn.ghost{background:transparent;border:1px solid var(--line);color:var(--txt)}
+button.danger{background:transparent;border:1px solid var(--bad);color:var(--bad)}
+button.sm,.btn.sm{padding:6px 11px;font-size:13px}
+button:disabled{opacity:.5;cursor:default}
+.tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
+.tabs button{background:var(--card);border:1px solid var(--line);color:var(--mute);white-space:nowrap}
+.tabs button.on{color:#fff;border-color:var(--acc)}
+.item{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:11px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.item:last-child{border-bottom:0}
+code{display:inline-block;font:12px ui-monospace,Consolas,monospace;background:var(--card2);border:1px solid var(--line);padding:2px 7px;border-radius:6px;color:#ffb08f;word-break:break-all}
+pre{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto;font:12px/1.55 ui-monospace,Consolas,monospace;color:#cfd6e4;margin:8px 0 0}
+.pill{font-size:11px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--mute)}
+.pill.on{color:var(--ok);border-color:var(--ok)}
+.img-row{display:flex;gap:8px}
+.thumb{margin-top:8px;max-height:70px;max-width:100%;border-radius:8px;border:1px solid var(--line);background:#fff}
+iframe{width:100%;height:560px;border:1px solid var(--line);border-radius:10px;background:#f2f4f7}
+.param{display:grid;grid-template-columns:1fr 1.4fr auto;gap:6px;margin-bottom:6px}
+ol{color:var(--mute);font-size:14px;padding-left:20px;margin:8px 0}
+ol b{color:var(--txt)}
+a{color:var(--acc)}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%) translateY(120px);background:#1d2433;border:1px solid var(--line);color:#fff;padding:11px 16px;border-radius:10px;transition:.25s;max-width:90vw;z-index:10;font-size:14px}
+#toast.show{transform:translateX(-50%) translateY(0)}
+#toast.bad{border-color:var(--bad)}
+</style>
+</head>
+<body>
+<header><div class="logo">Kick<b>Mail</b></div><div id="hdr"></div></header>
+<main id="app"></main>
+<div id="toast"></div>
+
+<!-- ======================= BACKEND (Google Apps Script → Code.gs) ======================= -->
+<script type="text/plain" id="srcBackend">
+/*****************************************************************
+ * KickMail — EmailJS-style email API (Google Apps Script backend)
+ * Paste into Code.gs → Run "authorize" → Deploy as Web app (Anyone)
+ *****************************************************************/
+const ADMIN_KEY = '__ADMIN_KEY__';
+const DEFAULT_OTP_MINUTES = 10;
+const OTP_MAX_TRY = 5;
+
+const SVC_FIELDS = ['company', 'sender_name', 'reply_to', 'color', 'logo', 'banner', 'footer'];
+const TPL_FIELDS = ['service_id', 'name', 'type', 'subject', 'heading', 'intro', 'body', 'button_text', 'button_link', 'otp_length', 'otp_minutes'];
+
+// ---------- router ----------
+function doGet() {
+  return out({ ok: true, status: 200, service: 'KickMail', quota: MailApp.getRemainingDailyQuota() });
+}
+
+function doPost(e) {
+  let d;
+  try { d = JSON.parse((e && e.postData && e.postData.contents) || '{}'); }
+  catch (x) { return out(fail(400, 'Invalid JSON')); }
+  try {
+    const a = String(d.action || 'send');
+    if (a === 'send') return out(apiSend(d));
+    if (a === 'otp.verify') return out(apiVerify(d));
+    if (a.indexOf('admin.') === 0) {
+      if (String(d.admin_key || '') !== ADMIN_KEY) return out(fail(401, 'Invalid admin key'));
+      return out(admin(a.slice(6), d));
+    }
+    return out(fail(400, 'Unknown action'));
+  } catch (err) {
+    return out(fail(err.status || 500, String(err.message || err)));
+  }
+}
+
+// ---------- public API ----------
+function apiSend(d) {
+  const key = getKey(d.public_key);
+  const svc = dbGet('svc', d.service_id);
+  if (!svc) throw E(400, 'Service ID not found');
+  const tpl = dbGet('tpl', d.template_id);
+  if (!tpl || tpl.service_id !== svc.id) throw E(400, 'Template ID not found for this service');
+
+  const p = Object.assign({}, d.template_params || {});
+  const to = String(p.to_email || '').trim();
+  if (!validEmail(to)) throw E(422, 'The recipient address is invalid (to_email)');
+
+  useKey(key);
+
+  if (tpl.type === 'otp') {
+    const len = Math.min(Math.max(Number(tpl.otp_length) || 6, 4), 10);
+    const mins = Number(tpl.otp_minutes) || DEFAULT_OTP_MINUTES;
+    const code = genOtp(len);
+    const ck = svc.id + '|' + to.toLowerCase();
+    const c = CacheService.getScriptCache();
+    c.put('otp|' + ck, code, mins * 60);
+    c.put('try|' + ck, '0', mins * 60);
+    p.otp = code;
+    p.otp_minutes = mins;
+  }
+
+  const m = render(svc, tpl, p, to);
+  const opts = { name: svc.sender_name || svc.company || 'Support', htmlBody: m.html };
+  if (validEmail(p.reply_to)) opts.replyTo = p.reply_to;
+  else if (validEmail(svc.reply_to)) opts.replyTo = svc.reply_to;
+  MailApp.sendEmail(to, m.subject, toText(m.html), opts);
+  return okr();
+}
+
+function apiVerify(d) {
+  getKey(d.public_key);
+  const to = String(d.to_email || '').trim().toLowerCase();
+  const ck = String(d.service_id || '') + '|' + to;
+  const c = CacheService.getScriptCache();
+  const code = c.get('otp|' + ck);
+  if (!code) return okr({ verified: false, reason: 'expired' });
+  const tries = Number(c.get('try|' + ck) || 0) + 1;
+  if (tries > OTP_MAX_TRY) {
+    c.removeAll(['otp|' + ck, 'try|' + ck]);
+    return okr({ verified: false, reason: 'too_many_attempts' });
+  }
+  if (String(d.code || '').trim() === code) {
+    c.removeAll(['otp|' + ck, 'try|' + ck]);
+    return okr({ verified: true });
+  }
+  c.put('try|' + ck, String(tries), 600);
+  return okr({ verified: false, reason: 'wrong_code', attempts_left: OTP_MAX_TRY - tries });
+}
+
+// ---------- admin API ----------
+function admin(a, d) {
+  switch (a) {
+    case 'list':
+      return okr({ services: dbAll('svc'), templates: dbAll('tpl'), keys: dbAll('key'), quota: MailApp.getRemainingDailyQuota() });
+
+    case 'save_service': {
+      const s = pick(d.data, SVC_FIELDS);
+      const old = d.data && d.data.id ? dbGet('svc', d.data.id) : null;
+      s.id = old ? old.id : newId('service_', 8);
+      s.created = old ? old.created : Date.now();
+      return okr({ item: dbPut('svc', s) });
+    }
+    case 'delete_service':
+      dbAll('tpl').filter(t => t.service_id === d.id).forEach(t => dbDel('tpl', t.id));
+      dbDel('svc', d.id);
+      return okr();
+
+    case 'save_template': {
+      const t = pick(d.data, TPL_FIELDS);
+      if (!dbGet('svc', t.service_id)) throw E(400, 'Choose a service first');
+      const old = d.data && d.data.id ? dbGet('tpl', d.data.id) : null;
+      t.id = old ? old.id : newId('template_', 8);
+      t.created = old ? old.created : Date.now();
+      return okr({ item: dbPut('tpl', t) });
+    }
+    case 'delete_template':
+      dbDel('tpl', d.id);
+      return okr();
+
+    case 'create_key':
+      return okr({ item: dbPut('key', { id: newId('pk_', 22), name: String(d.name || 'API Key'), limit: Number(d.limit) || 0, used: 0, total: 0, day: '', active: true, created: Date.now() }) });
+    case 'toggle_key': {
+      const k = dbGet('key', d.id);
+      if (!k) throw E(404, 'Key not found');
+      k.active = !k.active;
+      return okr({ item: dbPut('key', k) });
+    }
+    case 'delete_key':
+      dbDel('key', d.id);
+      return okr();
+
+    case 'preview': {
+      const svc = dbGet('svc', d.service_id);
+      if (!svc) throw E(400, 'Choose a service first');
+      const tpl = pick(d.template, TPL_FIELDS);
+      const p = Object.assign({ to_name: 'John', message: 'This is a sample message from your template.' }, d.params || {});
+      if (tpl.type === 'otp') {
+        p.otp = '4829173650'.slice(0, Math.min(Math.max(Number(tpl.otp_length) || 6, 4), 10));
+        p.otp_minutes = Number(tpl.otp_minutes) || DEFAULT_OTP_MINUTES;
+      }
+      return okr(render(svc, tpl, p, 'user@example.com'));
+    }
+
+    case 'upload': {
+      const blob = Utilities.newBlob(Utilities.base64Decode(String(d.data || '')), String(d.mime || 'image/png'), String(d.name || 'image'));
+      const f = DriveApp.createFile(blob);
+      f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      return okr({ url: 'https://lh3.googleusercontent.com/d/' + f.getId() });
+    }
+  }
+  throw E(400, 'Unknown admin action');
+}
+
+// ---------- rendering ----------
+function render(svc, tpl, params, to) {
+  const p = Object.assign({
+    company_name: svc.company || '',
+    sender_name: svc.sender_name || svc.company || '',
+    to_email: to,
+    to_name: '',
+    year: String(new Date().getFullYear())
+  }, params);
+  const color = /^#[0-9a-f]{3,8}$/i.test(svc.color || '') ? svc.color : '#ff5a1f';
+
+  const subject = fill(tpl.subject || 'Message from {{company_name}}', p, false);
+  const heading = fill(esc(tpl.heading || ''), p);
+  const intro = fill(esc(tpl.intro || ''), p).replace(/\n/g, '<br>');
+  const body = fill(tpl.body || '', p);
+  const link = safeUrl(fill(tpl.button_link || '', p, false));
+  const btnText = fill(tpl.button_text || 'Open', p, false);
+  const footer = fill(esc(svc.footer || '© {{year}} {{company_name}}. All rights reserved.'), p).replace(/\n/g, '<br>');
+
+  const otp = tpl.type === 'otp'
+    ? `<div style="margin:8px 0 20px;padding:18px;text-align:center;background:#f6f7f9;border:1px dashed ${color};border-radius:10px">
+         <div style="font:bold 34px/1.2 'Courier New',monospace;letter-spacing:8px;color:#111827">${esc(p.otp)}</div>
+         <div style="margin-top:6px;font-size:12px;color:#6b7280">This code expires in ${esc(p.otp_minutes)} minutes.</div>
+       </div>` : '';
+  const button = link
+    ? `<p style="margin:24px 0;text-align:center"><a href="${esc(link)}" style="display:inline-block;background:${color};color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:bold">${esc(btnText)}</a></p>` : '';
+
+  const logo = safeUrl(svc.logo), banner = safeUrl(svc.banner);
+  const header = banner
+    ? `<tr><td style="padding:0;line-height:0"><img src="${esc(banner)}" alt="${esc(svc.company)}" width="560" style="display:block;width:100%;max-width:560px;height:auto;border:0"></td></tr>`
+    : `<tr><td style="background:${color};padding:18px 24px"><table role="presentation" cellpadding="0" cellspacing="0"><tr>
+         ${logo ? `<td style="padding-right:12px"><img src="${esc(logo)}" width="40" height="40" alt="" style="display:block;width:40px;height:40px;border-radius:50%;border:0;background:#fff"></td>` : ''}
+         <td style="font:bold 20px Arial,Helvetica,sans-serif;color:#ffffff">${esc(svc.company)}</td></tr></table></td></tr>`;
+
+  const html = `<!doctype html><html><body style="margin:0;padding:0;background:#f2f4f7">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f2f4f7;padding:24px 12px"><tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e5e7eb">
+${header}
+<tr><td style="padding:28px 28px 8px;font-family:Arial,Helvetica,sans-serif;color:#111827;font-size:15px;line-height:1.6">
+${heading ? `<h1 style="margin:0 0 12px;font-size:22px;color:#111827">${heading}</h1>` : ''}
+${intro ? `<p style="margin:0 0 16px">${intro}</p>` : ''}
+${otp}${body}${button}
+</td></tr>
+<tr><td style="padding:16px 28px 24px;font-family:Arial,Helvetica,sans-serif;color:#9ca3af;font-size:12px;border-top:1px solid #f0f1f3">${footer}</td></tr>
+</table></td></tr></table></body></html>`;
+  return { subject, html };
+}
+
+// ---------- helpers ----------
+function fill(str, p, escape) {
+  return String(str || '').replace(/\{\{\s*([\w.]+)\s*\}\}/g, (m, k) => {
+    const v = p[k] === undefined || p[k] === null ? '' : String(p[k]);
+    return escape === false ? v : esc(v);
+  });
+}
+function getKey(pk) {
+  const k = dbGet('key', String(pk || ''));
+  if (!k) throw E(401, 'Invalid public key');
+  if (k.active === false) throw E(403, 'This public key is disabled');
+  return k;
+}
+function useKey(k) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(5000);
+  try {
+    const cur = dbGet('key', k.id);
+    const today = Utilities.formatDate(new Date(), 'GMT', 'yyyy-MM-dd');
+    if (cur.day !== today) { cur.day = today; cur.used = 0; }
+    if (cur.limit && cur.used >= cur.limit) throw E(429, 'Daily limit reached for this public key');
+    cur.used++; cur.total = (cur.total || 0) + 1;
+    dbPut('key', cur);
+  } finally { lock.releaseLock(); }
+}
+function dbGet(type, id) { if (!id) return null; const v = PropertiesService.getScriptProperties().getProperty(type + ':' + id); return v ? JSON.parse(v) : null; }
+function dbPut(type, o) {
+  const s = JSON.stringify(o);
+  if (s.length > 8500) throw E(413, 'Too large. Keep the template body shorter.');
+  PropertiesService.getScriptProperties().setProperty(type + ':' + o.id, s);
+  return o;
+}
+function dbDel(type, id) { PropertiesService.getScriptProperties().deleteProperty(type + ':' + id); }
+function dbAll(type) {
+  const all = PropertiesService.getScriptProperties().getProperties();
+  return Object.keys(all).filter(k => k.indexOf(type + ':') === 0).map(k => JSON.parse(all[k])).sort((a, b) => (a.created || 0) - (b.created || 0));
+}
+function pick(src, fields) { const o = {}; src = src || {}; fields.forEach(f => { if (src[f] !== undefined) o[f] = String(src[f]); }); return o; }
+function newId(prefix, n) { return prefix + Utilities.getUuid().replace(/-/g, '').slice(0, n); }
+function genOtp(n) { let s = ''; for (let i = 0; i < n; i++) s += Math.floor(Math.random() * 10); return s; }
+function safeUrl(u) { u = String(u || '').trim(); return /^https?:\/\//i.test(u) ? u : ''; }
+function validEmail(e) { return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(e || '').trim()); }
+function esc(s) { return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function toText(html) { return html.replace(/<br\s*\/?>/g, '\n').replace(/<[^>]+>/g, ' ').replace(/[ \t]+/g, ' ').replace(/\n\s+/g, '\n').trim(); }
+function E(status, text) { const e = new Error(text); e.status = status; return e; }
+function fail(status, text) { return { ok: false, status: status, text: text }; }
+function okr(extra) { return Object.assign({ ok: true, status: 200, text: 'OK' }, extra || {}); }
+function out(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+
+// Run once from the editor to grant Gmail + Drive permission
+function authorize() { DriveApp.getRootFolder(); Logger.log('Mail quota left today: ' + MailApp.getRemainingDailyQuota()); }
+</script>
+
+<!-- ======================= SDK (published as kickmail.js) ======================= -->
+<script type="text/plain" id="srcSdk">
+/*! KickMail SDK — EmailJS-style client */
+(function (w) {
+  var API = '__API_URL__', PK = '';
+  function call(body) {
+    return fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json(); }, function () { throw { status: 0, text: 'Network error' }; })
+      .then(function (j) { if (!j.ok) throw { status: j.status, text: j.text }; return j; });
+  }
+  function key(o) { return (o && (typeof o === 'string' ? o : o.publicKey)) || PK; }
+  w.kickmail = {
+    init: function (o) { PK = typeof o === 'string' ? o : (o && o.publicKey) || ''; },
+    send: function (serviceId, templateId, params, opts) {
+      return call({ action: 'send', service_id: serviceId, template_id: templateId, template_params: params || {}, public_key: key(opts) });
+    },
+    sendForm: function (serviceId, templateId, form, opts) {
+      if (typeof form === 'string') form = document.querySelector(form);
+      var p = {}; new FormData(form).forEach(function (v, k) { p[k] = v; });
+      return this.send(serviceId, templateId, p, opts);
+    },
+    verifyOtp: function (serviceId, email, code, opts) {
+      return call({ action: 'otp.verify', service_id: serviceId, to_email: email, code: code, public_key: key(opts) });
+    }
+  };
+})(window);
+</script>
+
+<!-- ======================= APP ======================= -->
+<script>
+const SRC = '<!doctype html>\n' + document.documentElement.outerHTML;
+const API_URL = "https://script.google.com/macros/s/AKfycbwsTCAt9L2yZFjDSSOyOj34_lE7G3Rhx2SLUxcq6tfdyV43ZFnmtO2StCa2x4cW56G_/exec";
+
+const app = document.getElementById('app');
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ls = {
+  get: k => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} },
+  del: k => { try { localStorage.removeItem(k); } catch (e) {} }
+};
+function toast(msg, bad) {
+  const t = $('#toast'); t.textContent = msg; t.className = 'show' + (bad ? ' bad' : '');
+  clearTimeout(t._h); t._h = setTimeout(() => t.className = '', 3200);
+}
+function copy(text) {
+  const fallback = () => { const t = document.createElement('textarea'); t.value = text; document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); };
+  (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).catch(fallback).finally(() => toast('Copied'));
+}
+const apiUrl = () => ls.get('km_api') || API_URL;
+
+async function call(body) {
+  const u = apiUrl();
+  if (!u) throw new Error('Not connected yet. Open Dashboard to connect your backend.');
+  let r;
+  try { r = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) }); }
+  catch (e) { throw new Error('Cannot reach backend. Check the Web App URL and that access is set to "Anyone".'); }
+  const j = await r.json().catch(() => ({ ok: false, text: 'Backend returned an invalid response' }));
+  if (!j.ok) throw new Error(j.text || 'Request failed');
+  return j;
+}
+const adm = (action, extra = {}) => call({ action: 'admin.' + action, admin_key: ls.get('km_admin'), ...extra });
+async function busy(btn, fn) { btn.disabled = true; try { await fn(); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; } }
+
+let view = 'send', tab = 'services', DB = null, editSvc = null, editTpl = null;
+
+function setHeader() {
+  $('#hdr').innerHTML = view === 'send'
+    ? `<button class="ghost sm" id="goDash">Dashboard</button>`
+    : `<button class="ghost sm" id="goSend">Send</button>${DB ? ' <button class="ghost sm" id="logout">Log out</button>' : ''}`;
+  $('#goDash') && ($('#goDash').onclick = openDash);
+  $('#goSend') && ($('#goSend').onclick = () => { view = 'send'; render(); });
+  $('#logout') && ($('#logout').onclick = () => { ls.del('km_admin'); DB = null; render(); });
+}
+function render() { setHeader(); if (view === 'send') viewSend(); else if (!DB) viewLogin(); else viewDash(); }
+async function openDash() {
+  view = 'dash';
+  if (ls.get('km_admin') && apiUrl()) { try { DB = await adm('list'); } catch (e) { DB = null; } }
+  render();
+}
+
+/* ======================= SEND ======================= */
+function viewSend() {
+  app.innerHTML = `
+  <section class="card">
+    <h2>Send Email</h2>
+    <p class="muted">Send an email with your service and template.</p>
+    <label>Public Key</label><input id="sPk" placeholder="pk_..." value="${esc(ls.get('s_pk'))}">
+    <div class="grid2">
+      <div><label>Service ID</label><input id="sSvc" placeholder="service_..." value="${esc(ls.get('s_svc'))}"></div>
+      <div><label>Template ID</label><input id="sTpl" placeholder="template_..." value="${esc(ls.get('s_tpl'))}"></div>
+    </div>
+    <label>To Email</label><input id="sTo" type="email" placeholder="user@example.com">
+    <label>To Name</label><input id="sName" placeholder="John">
+    <label>Template Params</label>
+    <div id="sParams"></div>
+    <button class="ghost sm" id="sAdd">+ Add param</button>
+    <div class="row"><button id="sSend">Send</button></div>
+  </section>
+  <section class="card">
+    <h2>Verify OTP</h2>
+    <p class="muted">Only for OTP templates. Uses the email and service above.</p>
+    <label>Code</label><input id="vCode" inputmode="numeric" placeholder="123456">
+    <div class="row"><button class="ghost" id="vBtn">Verify</button></div>
+  </section>`;
+  const addParam = (k = '', v = '') => {
+    const d = document.createElement('div'); d.className = 'param';
+    d.innerHTML = `<input placeholder="name" value="${esc(k)}"><input placeholder="value" value="${esc(v)}"><button class="ghost sm">✕</button>`;
+    d.querySelector('button').onclick = () => d.remove();
+    $('#sParams').append(d);
+  };
+  addParam('message', '');
+  $('#sAdd').onclick = () => addParam();
+  const ids = () => {
+    const o = { pk: $('#sPk').value.trim(), svc: $('#sSvc').value.trim(), tpl: $('#sTpl').value.trim(), to: $('#sTo').value.trim() };
+    ls.set('s_pk', o.pk); ls.set('s_svc', o.svc); ls.set('s_tpl', o.tpl);
+    return o;
+  };
+  $('#sSend').onclick = e => busy(e.target, async () => {
+    const i = ids();
+    const p = {};
+    $('#sParams').querySelectorAll('.param').forEach(r => { const [k, v] = r.querySelectorAll('input'); if (k.value.trim()) p[k.value.trim()] = v.value; });
+    p.to_email = i.to;
+    if ($('#sName').value.trim()) p.to_name = $('#sName').value.trim();
+    await call({ action: 'send', public_key: i.pk, service_id: i.svc, template_id: i.tpl, template_params: p });
+    toast('Email sent ✔');
+  });
+  $('#vBtn').onclick = e => busy(e.target, async () => {
+    const i = ids();
+    const r = await call({ action: 'otp.verify', public_key: i.pk, service_id: i.svc, to_email: i.to, code: $('#vCode').value.trim() });
+    if (r.verified) toast('OTP verified ✔');
+    else toast('Not verified: ' + r.reason.replace(/_/g, ' ') + (r.attempts_left != null ? ` (${r.attempts_left} left)` : ''), true);
+  });
+}
+
+/* ======================= LOGIN / SETUP ======================= */
+function viewLogin() {
+  app.innerHTML = `
+  <section class="card">
+    <h2>Connect Dashboard</h2>
+    <label>Web App URL</label><input id="lUrl" placeholder="https://script.google.com/macros/s/.../exec" value="${esc(apiUrl())}">
+    <label>Admin Key</label><input id="lKey" type="password" value="${esc(ls.get('km_admin'))}">
+    <div class="row"><button id="lGo">Connect</button><button class="ghost" id="lShow">Show key</button></div>
+  </section>
+  <section class="card">
+    <h2>First time setup</h2>
+    <ol>
+      <li>Tap <b>Copy backend code</b> below (an admin key is created and filled in above — save it).</li>
+      <li>Open <a href="https://script.google.com" target="_blank">script.google.com</a> → <b>New project</b> → paste into <b>Code.gs</b> → Save.</li>
+      <li>Select function <b>authorize</b> → <b>Run</b> → Allow (Advanced → Go to project).</li>
+      <li><b>Deploy → New deployment → ⚙ Web app</b>. Execute as <b>Me</b>, access <b>Anyone</b> → copy the <b>/exec</b> URL.</li>
+      <li>Paste the URL above → <b>Connect</b>.</li>
+    </ol>
+    <div class="row"><button class="ghost" id="lCode">Copy backend code</button></div>
+    <p class="hint">After editing Code.gs: Deploy → Manage deployments → ✏ → Version: New version → Deploy.</p>
+  </section>`;
+  $('#lShow').onclick = () => { const i = $('#lKey'); i.type = i.type === 'password' ? 'text' : 'password'; };
+  $('#lCode').onclick = () => {
+    let k = $('#lKey').value.trim();
+    if (!k) {
+      const a = new Uint8Array(16); crypto.getRandomValues(a);
+      k = 'adm_' + Array.from(a, b => b.toString(16).padStart(2, '0')).join('');
+      $('#lKey').value = k; $('#lKey').type = 'text'; ls.set('km_admin', k);
+    }
+    copy($('#srcBackend').textContent.trim().replace('__ADMIN_KEY__', k));
+  };
+  $('#lGo').onclick = e => busy(e.target, async () => {
+    ls.set('km_api', $('#lUrl').value.trim());
+    ls.set('km_admin', $('#lKey').value.trim());
+    DB = await adm('list');
+    toast('Connected ✔'); render();
+  });
+}
+
+/* ======================= DASHBOARD ======================= */
+const TABS = { services: 'Services', templates: 'Templates', keys: 'API Keys', integration: 'Integration', publish: 'Publish' };
+function viewDash() {
+  app.innerHTML = `<nav class="tabs">${Object.keys(TABS).map(t => `<button data-t="${t}" class="${tab === t ? 'on' : ''}">${TABS[t]}</button>`).join('')}</nav><div id="pane" style="display:grid;gap:16px"></div>`;
+  app.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tab = b.dataset.t; viewDash(); });
+  ({ services: paneServices, templates: paneTemplates, keys: paneKeys, integration: paneIntegration, publish: panePublish })[tab]($('#pane'));
+}
+async function reload() { DB = await adm('list'); }
+
+function field(k, label, val, ph, type) {
+  const v = esc(val ?? '');
+  if (type === 'area') return `<label>${label}</label><textarea data-f="${k}" placeholder="${esc(ph || '')}">${v}</textarea>`;
+  if (type === 'color') return `<label>${label}</label><input type="color" data-f="${k}" value="${v || '#ff5a1f'}">`;
+  return `<label>${label}</label><input data-f="${k}" value="${v}" placeholder="${esc(ph || '')}"${type ? ` type="${type}"` : ''}>`;
+}
+function imgField(k, label, val) {
+  return `<label>${label}</label><div class="img-row"><input data-f="${k}" value="${esc(val || '')}" placeholder="https://... or Upload">
+  <label class="btn ghost sm" style="margin:0">Upload<input type="file" accept="image/*" data-up="${k}" hidden></label></div>
+  ${val ? `<img class="thumb" src="${esc(val)}" alt="">` : ''}`;
+}
+function collect(root) { const o = {}; root.querySelectorAll('[data-f]').forEach(i => o[i.dataset.f] = i.value); return o; }
+function bindCopy(root) { root.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => copy(b.dataset.copy)); }
+function bindUploads(root) {
+  root.querySelectorAll('[data-up]').forEach(inp => inp.onchange = async () => {
+    const f = inp.files[0]; if (!f) return;
+    if (f.size > 2 * 1024 * 1024) return toast('Image must be under 2 MB', true);
+    const data = await new Promise(res => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.readAsDataURL(f); });
+    toast('Uploading...');
+    try {
+      const r = await adm('upload', { data, mime: f.type, name: f.name });
+      root.querySelector(`[data-f="${inp.dataset.up}"]`).value = r.url;
+      toast('Uploaded ✔ — tap Save');
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+/* ---- Services ---- */
+function paneServices(pane) {
+  const s = editSvc || {};
+  pane.innerHTML = `
+  <section class="card">
+    <h2>Services</h2><p class="muted">A service is your company / sender identity.</p>
+    ${DB.services.length ? DB.services.map(x => `
+      <div class="item"><div><b>${esc(x.company || '(no name)')}</b><br><code>${esc(x.id)}</code></div>
+      <div class="row tight"><button class="ghost sm" data-copy="${esc(x.id)}">Copy ID</button><button class="ghost sm" data-edit="${esc(x.id)}">Edit</button></div></div>`).join('')
+      : '<p class="muted">No services yet. Create one below.</p>'}
+    <div class="row"><button class="ghost sm" id="svNew">+ New service</button></div>
+  </section>
+  <section class="card" id="svForm">
+    <h2>${s.id ? 'Edit service' : 'New service'}</h2>
+    ${field('company', 'Company Name', s.company, 'KickArena')}
+    ${field('sender_name', 'Sender Name (shown in inbox)', s.sender_name, 'KickArena Support')}
+    ${field('reply_to', 'Reply-To Email', s.reply_to, 'support@example.com', 'email')}
+    ${field('color', 'Brand Color', s.color, '', 'color')}
+    ${imgField('logo', 'Logo / Profile Image (shown in the email header)', s.logo)}
+    ${imgField('banner', 'Banner Image (replaces the header, ~1120×400)', s.banner)}
+    ${field('footer', 'Footer Text', s.footer, '© {{year}} {{company_name}}. All rights reserved.', 'area')}
+    <p class="hint">The round inbox avatar next to the sender name comes from the Google account photo of the Gmail that sends the email. Change it at myaccount.google.com → Personal info → Photo.</p>
+    <div class="row"><button id="svSave">Save</button>${s.id ? '<button class="danger" id="svDel">Delete</button>' : ''}</div>
+  </section>`;
+  bindCopy(pane); bindUploads($('#svForm'));
+  pane.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => { editSvc = DB.services.find(x => x.id === b.dataset.edit); viewDash(); });
+  $('#svNew').onclick = () => { editSvc = null; viewDash(); };
+  $('#svSave').onclick = e => busy(e.target, async () => {
+    const r = await adm('save_service', { data: { ...collect($('#svForm')), id: s.id } });
+    await reload(); editSvc = r.item; toast('Service saved ✔'); viewDash();
+  });
+  $('#svDel') && ($('#svDel').onclick = e => busy(e.target, async () => {
+    if (!confirm('Delete this service and all its templates?')) return;
+    await adm('delete_service', { id: s.id }); await reload(); editSvc = null; toast('Deleted'); viewDash();
+  }));
+}
+
+/* ---- Templates ---- */
+const TPL_DEFAULTS = {
+  standard: { subject: 'Message from {{company_name}}', heading: 'Hello {{to_name}},', intro: '', body: '<p>{{message}}</p>', button_text: '', button_link: '' },
+  otp: { subject: 'Your {{company_name}} verification code', heading: 'Verify your email', intro: 'Here is your OTP for {{company_name}}.', body: "<p>If you didn't request this code, you can safely ignore this email.</p>", button_text: '', button_link: '', otp_length: '6', otp_minutes: '10' }
+};
+function paneTemplates(pane) {
+  if (!DB.services.length) { pane.innerHTML = `<section class="card"><h2>Templates</h2><p class="muted">Create a service first.</p></section>`; return; }
+  const t = editTpl || { service_id: DB.services[0].id, type: 'standard', ...TPL_DEFAULTS.standard };
+  const svcName = id => (DB.services.find(s => s.id === id) || {}).company || '?';
+  pane.innerHTML = `
+  <section class="card">
+    <h2>Templates</h2><p class="muted">Use <code>{{variable}}</code> anywhere. Built-in: to_name, to_email, company_name, year, otp.</p>
+    ${DB.templates.length ? DB.templates.map(x => `
+      <div class="item"><div><b>${esc(x.name || 'Untitled')}</b> <span class="pill">${x.type === 'otp' ? 'OTP' : 'Standard'}</span> <span class="muted">· ${esc(svcName(x.service_id))}</span><br><code>${esc(x.id)}</code></div>
+      <div class="row tight"><button class="ghost sm" data-copy="${esc(x.id)}">Copy ID</button><button class="ghost sm" data-edit="${esc(x.id)}">Edit</button></div></div>`).join('')
+      : '<p class="muted">No templates yet.</p>'}
+    <div class="row"><button class="ghost sm" id="tpNew">+ New template</button><button class="ghost sm" id="tpNewOtp">+ New OTP template</button></div>
+  </section>
+  <section class="card" id="tpForm">
+    <h2>${t.id ? 'Edit template' : 'New template'}</h2>
+    <div class="grid2">
+      <div><label>Service</label><select data-f="service_id">${DB.services.map(s => `<option value="${esc(s.id)}"${s.id === t.service_id ? ' selected' : ''}>${esc(s.company || s.id)}</option>`).join('')}</select></div>
+      <div><label>Type</label><select data-f="type" id="tpType"><option value="standard"${t.type !== 'otp' ? ' selected' : ''}>Standard</option><option value="otp"${t.type === 'otp' ? ' selected' : ''}>OTP</option></select></div>
+    </div>
+    ${field('name', 'Template Name', t.name, 'Welcome email')}
+    ${field('subject', 'Subject', t.subject)}
+    ${field('heading', 'Heading', t.heading)}
+    ${field('intro', 'Intro Text', t.intro, '', 'area')}
+    <div id="otpOpts" class="grid2" style="${t.type === 'otp' ? '' : 'display:none'}">
+      <div>${field('otp_length', 'OTP Length', t.otp_length || '6', '', 'number')}</div>
+      <div>${field('otp_minutes', 'OTP Expires (minutes)', t.otp_minutes || '10', '', 'number')}</div>
+    </div>
+    ${field('body', 'Body (HTML)', t.body, '<p>{{message}}</p>', 'area')}
+    <div class="grid2">
+      <div>${field('button_text', 'Button Text', t.button_text, 'Open link')}</div>
+      <div>${field('button_link', 'Button Link', t.button_link, 'https://... or {{link}}')}</div>
+    </div>
+    <div class="row"><button id="tpSave">Save</button><button class="ghost" id="tpPrev">Preview</button>${t.id ? '<button class="danger" id="tpDel">Delete</button>' : ''}</div>
+  </section>
+  <section class="card"><h2>Preview</h2><iframe id="tpFrame" title="Preview"></iframe></section>`;
+  bindCopy(pane);
+  pane.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => { editTpl = DB.templates.find(x => x.id === b.dataset.edit); viewDash(); });
+  $('#tpNew').onclick = () => { editTpl = { service_id: t.service_id, type: 'standard', ...TPL_DEFAULTS.standard }; viewDash(); };
+  $('#tpNewOtp').onclick = () => { editTpl = { service_id: t.service_id, type: 'otp', name: 'OTP', ...TPL_DEFAULTS.otp }; viewDash(); };
+  $('#tpType').onchange = () => {
+    const otp = $('#tpType').value === 'otp';
+    $('#otpOpts').style.display = otp ? '' : 'none';
+    const f = $('#tpForm'), d = TPL_DEFAULTS[otp ? 'otp' : 'standard'];
+    ['subject', 'heading', 'intro', 'body'].forEach(k => { const i = f.querySelector(`[data-f="${k}"]`); if (!t.id) i.value = d[k]; });
+  };
+  const preview = async () => {
+    const r = await adm('preview', { service_id: collect($('#tpForm')).service_id, template: collect($('#tpForm')) });
+    $('#tpFrame').srcdoc = r.html;
+  };
+  $('#tpPrev').onclick = e => busy(e.target, preview);
+  $('#tpSave').onclick = e => busy(e.target, async () => {
+    const r = await adm('save_template', { data: { ...collect($('#tpForm')), id: t.id } });
+    await reload(); editTpl = r.item; toast('Template saved ✔'); viewDash();
+  });
+  $('#tpDel') && ($('#tpDel').onclick = e => busy(e.target, async () => {
+    if (!confirm('Delete this template?')) return;
+    await adm('delete_template', { id: t.id }); await reload(); editTpl = null; toast('Deleted'); viewDash();
+  }));
+  preview().catch(() => {});
+}
+
+/* ---- API Keys ---- */
+function paneKeys(pane) {
+  pane.innerHTML = `
+  <section class="card">
+    <h2>API Keys</h2><p class="muted">Public keys let other websites send with your templates. Disable or delete a key anytime.</p>
+    ${DB.keys.length ? DB.keys.map(k => `
+      <div class="item"><div><b>${esc(k.name)}</b> <span class="pill ${k.active !== false ? 'on' : ''}">${k.active !== false ? 'Active' : 'Disabled'}</span><br>
+        <code>${esc(k.id)}</code><br><span class="muted">Today: ${k.day === new Date().toISOString().slice(0, 10) ? k.used : 0}${k.limit ? ' / ' + k.limit : ''} · Total: ${k.total || 0}</span></div>
+      <div class="row tight"><button class="ghost sm" data-copy="${esc(k.id)}">Copy</button><button class="ghost sm" data-tog="${esc(k.id)}">${k.active !== false ? 'Disable' : 'Enable'}</button><button class="danger sm" data-del="${esc(k.id)}">Delete</button></div></div>`).join('')
+      : '<p class="muted">No keys yet.</p>'}
+  </section>
+  <section class="card">
+    <h2>Create Key</h2>
+    <div class="grid2">
+      <div><label>Name</label><input id="kName" placeholder="My website"></div>
+      <div><label>Daily Limit (0 = unlimited)</label><input id="kLimit" type="number" value="50"></div>
+    </div>
+    <div class="row"><button id="kCreate">Create key</button></div>
+    <p class="hint">Gmail allows about 100 emails per day in total. Mail quota left today: <b>${DB.quota}</b></p>
+  </section>`;
+  bindCopy(pane);
+  pane.querySelectorAll('[data-tog]').forEach(b => b.onclick = () => busy(b, async () => { await adm('toggle_key', { id: b.dataset.tog }); await reload(); viewDash(); }));
+  pane.querySelectorAll('[data-del]').forEach(b => b.onclick = () => busy(b, async () => {
+    if (!confirm('Delete this key? Websites using it will stop working.')) return;
+    await adm('delete_key', { id: b.dataset.del }); await reload(); viewDash();
+  }));
+  $('#kCreate').onclick = e => busy(e.target, async () => {
+    const r = await adm('create_key', { name: $('#kName').value.trim() || 'API Key', limit: $('#kLimit').value });
+    await reload(); copy(r.item.id); toast('Key created & copied ✔'); viewDash();
+  });
+}
+
+/* ---- Integration ---- */
+function paneIntegration(pane) {
+  const site = ls.get('km_site');
+  const sdk = site ? site + 'kickmail.js' : 'https://YOUR-NAME.github.io/YOUR-REPO/kickmail.js';
+  const pk = (DB.keys[0] || {}).id || 'YOUR_PUBLIC_KEY';
+  const svc = (DB.services[0] || {}).id || 'YOUR_SERVICE_ID';
+  const tpl = (DB.templates.find(t => t.type !== 'otp') || {}).id || 'YOUR_TEMPLATE_ID';
+  const otp = (DB.templates.find(t => t.type === 'otp') || {}).id || 'YOUR_OTP_TEMPLATE_ID';
+  const S = 'script', SE = '</' + 'script>';
+  const blocks = [
+    ['1. Add the SDK', `<${S} src="${sdk}">${SE}\n<${S}>\n  kickmail.init({ publicKey: "${pk}" });\n${SE}`],
+    ['2. Send an email', `kickmail.send("${svc}", "${tpl}", {\n  to_email: "user@example.com",\n  to_name: "John",\n  message: "Hello from my website!"\n}).then(\n  (res) => console.log("SUCCESS", res.status, res.text),\n  (err) => console.log("FAILED", err.status, err.text)\n);`],
+    ['3. Send a form', `<form id="contact">\n  <input name="to_email" type="email">\n  <input name="to_name">\n  <textarea name="message"></textarea>\n  <button>Send</button>\n</form>\n\n<${S}>\ndocument.getElementById("contact").addEventListener("submit", (e) => {\n  e.preventDefault();\n  kickmail.sendForm("${svc}", "${tpl}", "#contact")\n    .then(() => alert("Sent!"), (err) => alert(err.text));\n});\n${SE}`],
+    ['4. OTP: send + verify', `// send (the code is generated on the server)\nawait kickmail.send("${svc}", "${otp}", { to_email: email, to_name: name });\n\n// verify what the user typed\nconst r = await kickmail.verifyOtp("${svc}", email, code);\nif (r.verified) { /* success */ } else { console.log(r.reason); }`],
+    ['REST API (any language)', `POST ${apiUrl() || 'YOUR_WEB_APP_URL'}\nContent-Type: text/plain\n\n{\n  "action": "send",\n  "public_key": "${pk}",\n  "service_id": "${svc}",\n  "template_id": "${tpl}",\n  "template_params": { "to_email": "user@example.com", "message": "Hi" }\n}`]
+  ];
+  pane.innerHTML = `
+  <section class="card">
+    <h2>Integration</h2>
+    <p class="muted">${site ? 'SDK link is live from your published site.' : 'Publish your site first to get the kickmail.js link.'}</p>
+    ${blocks.map(([t, c], i) => `<label>${t}</label><pre>${esc(c)}</pre><div class="row" style="margin-top:6px"><button class="ghost sm" data-b="${i}">Copy</button></div>`).join('')}
+  </section>
+  <section class="card">
+    <h2>Links</h2>
+    <label>API URL</label><code>${esc(apiUrl())}</code>
+    <label>SDK</label><code>${esc(sdk)}</code>
+    ${site ? `<label>Send page</label><a href="${esc(site)}" target="_blank">${esc(site)}</a>` : ''}
+  </section>`;
+  pane.querySelectorAll('[data-b]').forEach(b => b.onclick = () => copy(blocks[b.dataset.b][1]));
+}
+
+/* ---- Publish to GitHub Pages ---- */
+async function gh(token, path, opt = {}) {
+  const r = await fetch('https://api.github.com' + path, { ...opt, headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(opt.body ? { 'Content-Type': 'application/json' } : {}) } });
+  const data = r.status === 204 ? {} : await r.json().catch(() => ({}));
+  return { status: r.status, data };
+}
+const b64 = s => btoa(unescape(encodeURIComponent(s)));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function panePublish(pane) {
+  pane.innerHTML = `
+  <section class="card">
+    <h2>Publish to GitHub Pages</h2>
+    <p class="muted">Uploads the Send page (<code>index.html</code>) and the SDK (<code>kickmail.js</code>) with your API URL built in. Your admin key is never uploaded.</p>
+    <ol>
+      <li>Create a token: <a href="https://github.com/settings/tokens/new?scopes=repo&description=KickMail" target="_blank">GitHub → Tokens (classic)</a>, tick <b>repo</b>, expiration 7 days.</li>
+      <li>Paste it below → <b>Publish</b>. Run again anytime to update.</li>
+    </ol>
+    <label>GitHub Token</label><input id="pTok" type="password" placeholder="ghp_..." autocomplete="off">
+    <label>Repository Name</label><input id="pRepo" value="${esc(ls.get('km_repo') || 'kickmail')}">
+    <div class="row"><button id="pGo">Publish</button></div>
+    <p class="hint" id="pLog"></p>
+  </section>`;
+  const log = m => { $('#pLog').textContent = m; };
+  $('#pGo').onclick = e => busy(e.target, async () => {
+    const token = $('#pTok').value.trim();
+    const repo = $('#pRepo').value.trim().replace(/[^\w.-]/g, '-') || 'kickmail';
+    const url = apiUrl();
+    if (!token) throw new Error('Enter your GitHub token');
+    if (!url) throw new Error('Connect your backend first');
+
+    log('Checking GitHub account...');
+    const me = await gh(token, '/user');
+    if (me.status !== 200) throw new Error('Invalid token (' + me.status + ')');
+    const owner = me.data.login;
+
+    let rp = await gh(token, `/repos/${owner}/${repo}`);
+    if (rp.status === 404) {
+      log('Creating repository...');
+      rp = await gh(token, '/user/repos', { method: 'POST', body: JSON.stringify({ name: repo, description: 'KickMail — email API', auto_init: true }) });
+      if (rp.status !== 201) throw new Error('Could not create repo: ' + (rp.data.message || rp.status));
+      await sleep(2500);
+    }
+    const branch = rp.data.default_branch || 'main';
+
+    const page = SRC.replace('const API_' + "URL = '';", 'const API_URL = ' + JSON.stringify(url) + ';');
+    const sdk = $('#srcSdk').textContent.trim().replace('__API_URL__', url) + '\n';
+    for (const [name, content] of [['index.html', page], ['kickmail.js', sdk]]) {
+      log('Uploading ' + name + '...');
+      const cur = await gh(token, `/repos/${owner}/${repo}/contents/${name}?ref=${branch}`);
+      const up = await gh(token, `/repos/${owner}/${repo}/contents/${name}`, { method: 'PUT', body: JSON.stringify({ message: 'Publish ' + name, content: b64(content), branch, ...(cur.status === 200 ? { sha: cur.data.sha } : {}) }) });
+      if (up.status !== 200 && up.status !== 201) throw new Error('Upload failed (' + name + '): ' + (up.data.message || up.status));
+    }
+
+    log('Enabling GitHub Pages...');
+    const pg = await gh(token, `/repos/${owner}/${repo}/pages`, { method: 'POST', body: JSON.stringify({ source: { branch, path: '/' } }) });
+    const site = `https://${owner}.github.io/${repo}/`;
+    ls.set('km_site', site); ls.set('km_repo', repo);
+    $('#pTok').value = '';
+    log((pg.status === 201 || pg.status === 409 ? 'Done! ' : 'Uploaded. Check Settings → Pages if the site does not load. ') + 'Live in 1–2 minutes: ' + site);
+    toast('Published ✔');
+  });
+}
+
+render();
+</script></body></html>
