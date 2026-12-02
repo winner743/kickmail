@@ -1,0 +1,2 @@
+# kickmail
+KickMail — email API
